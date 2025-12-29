@@ -1,105 +1,97 @@
-import tensorflow as tf
-from tensorflow import keras
-from keras import layers
-from keras.preprocessing.image import ImageDataGenerator
-import numpy as np
 import os
 
-print("TensorFlow Version:", tf.__version__)
+# --- DLL & BACKEND FIXES FOR WINDOWS/PYTHON 3.12 ---
+# Manually adding the torch lib folder to DLL search path to resolve WinError 1114
+torch_lib_path = r"C:\blaze\ .venv\Lib\site-packages\torch\lib"
+if os.path.exists(torch_lib_path):
+    os.add_dll_directory(torch_lib_path)
 
-# --- 1. Data Preparation ---
-# Define the base directory where the dataset is located
-base_dir = 'New Plant Diseases Dataset(Augmented)'
-train_dir = os.path.join(base_dir, 'train')
-validation_dir = os.path.join(base_dir, 'valid')
+# Set backend to torch as requested
+os.environ["KERAS_BACKEND"] = "torch"
 
-# Image dimensions
-IMG_WIDTH = 224
-IMG_HEIGHT = 224
+import numpy as np
+import keras
+from keras import layers
+
+# In Keras 3, ImageDataGenerator is deprecated. 
+# We use image_dataset_from_directory for better performance and Python 3.12 compatibility.
+
+print(f"Keras version: {keras.__version__}")
+print(f"Backend: {keras.backend.backend()}")
+
+# Path configuration
+base_dir = r"archive\split_ttv_dataset_type_of_plants"
+train_dir = os.path.join(base_dir, "Train_Set_Folder")
+validation_dir = os.path.join(base_dir, "Validation_Set_Folder")
+
+IMG_SIZE = (224, 224)
 BATCH_SIZE = 32
 
-# Create ImageDataGenerators for data augmentation and normalization
-# Augmentation helps prevent overfitting by creating modified versions of the images.
-train_datagen = ImageDataGenerator(
-    rescale=1.0/255.0,
-    rotation_range=40,
-    width_shift_range=0.2,
-    height_shift_range=0.2,
-    shear_range=0.2,
-    zoom_range=0.2,
-    horizontal_flip=True,
-    fill_mode='nearest'
-)
-
-# The validation data should not be augmented, only rescaled.
-validation_datagen = ImageDataGenerator(rescale=1.0/255.0)
-
-# Create data generators that flow images from the directories
-train_generator = train_datagen.flow_from_directory(
+# Load datasets using the modern Keras 3 utility
+train_ds = keras.utils.image_dataset_from_directory(
     train_dir,
-    target_size=(IMG_HEIGHT, IMG_WIDTH),
+    image_size=IMG_SIZE,
     batch_size=BATCH_SIZE,
-    class_mode='categorical', # Use 'categorical' for multi-class classification
+    label_mode="categorical",
     shuffle=True
 )
 
-validation_generator = validation_datagen.flow_from_directory(
+val_ds = keras.utils.image_dataset_from_directory(
     validation_dir,
-    target_size=(IMG_HEIGHT, IMG_WIDTH),
+    image_size=IMG_SIZE,
     batch_size=BATCH_SIZE,
-    class_mode='categorical',
+    label_mode="categorical",
     shuffle=False
 )
 
-# Get the number of classes from the generator
-num_classes = len(train_generator.class_indices)
-print(f"Found {num_classes} classes.")
-print("Class Indices:", train_generator.class_indices)
+# Get class names
+class_names = train_ds.class_names
+num_classes = len(class_names)
+print(f"Detected Classes: {class_names}")
 
-
-# --- 2. Model Definition (Using a more robust model like MobileNetV2 for transfer learning) ---
-# Using a pre-trained model is more effective than building from scratch.
-base_model = keras.applications.MobileNetV2(
-    input_shape=(IMG_HEIGHT, IMG_WIDTH, 3),
-    include_top=False, # Do not include the final classification layer
-    weights='imagenet'
-)
-
-# Freeze the base model layers so we only train our new layers
-base_model.trainable = False
-
-# Add our custom classification layers on top of the pre-trained base
-model = keras.Sequential([
-    base_model,
-    layers.GlobalAveragePooling2D(),
-    layers.Dense(512, activation='relu'),
-    layers.Dropout(0.5), # Dropout helps prevent overfitting
-    layers.Dense(num_classes, activation='softmax') # Softmax for multi-class probability
+# Data Augmentation Layer (Modern replacement for ImageDataGenerator)
+data_augmentation = keras.Sequential([
+    layers.RandomFlip("horizontal"),
+    layers.RandomRotation(0.2),
+    layers.RandomZoom(0.2),
+    layers.RandomTranslation(0.2, 0.2),
 ])
 
-# --- 3. Model Compilation ---
+# Building the Model
+base_model = keras.applications.MobileNetV2(
+    input_shape=(224, 224, 3),
+    include_top=False,
+    weights="imagenet",
+)
+base_model.trainable = False
+
+model = keras.Sequential([
+    layers.Input(shape=(224, 224, 3)),
+    layers.Rescaling(1./255), # Normalize pixels to [0, 1]
+    data_augmentation,
+    base_model,
+    layers.GlobalAveragePooling2D(),
+    layers.Dense(512, activation="relu"),
+    layers.Dropout(0.5),
+    layers.Dense(num_classes, activation="softmax"),
+])
+
 model.compile(
     optimizer=keras.optimizers.Adam(learning_rate=0.001),
-    loss='categorical_crossentropy', # Use for multi-class classification
-    metrics=['accuracy']
+    loss="categorical_crossentropy",
+    metrics=["accuracy"],
 )
 
 model.summary()
 
-# --- 4. Model Training ---
-print("\nStarting model training...")
-history = model.fit(
-    train_generator,
-    epochs=10, # For a real scenario, you might need more epochs
-    validation_data=validation_generator
+# Training
+print("Starting training...")
+model.fit(
+    train_ds,
+    epochs=10,
+    validation_data=val_ds,
 )
-print("Model training finished.")
 
-# --- 5. Save the Model ---
-# Save the entire model to a single HDF5 file.
-model.save('plant_disease_model.h5')
-print("\nModel saved successfully as plant_disease_model.h5")
-
-# --- 6. Model Evaluation ---
-loss, accuracy = model.evaluate(validation_generator)
-print(f'\nFinal Validation accuracy: {accuracy * 100:.2f}%')
+# Save the model
+model.save("plant_disease_model.keras")
+print("Model training complete and saved as 'plant_disease_model.keras'")
